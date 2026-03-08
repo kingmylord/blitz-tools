@@ -1,0 +1,303 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Blitz Player Stat Tracker</title>
+<style>
+*{box-sizing:border-box;margin:0;padding:0}
+body{font-family:'Segoe UI',system-ui,sans-serif;background:#0a0a0f;color:#e0e0e0;min-height:100vh}
+.container{max-width:900px;margin:0 auto;padding:24px}
+h1{text-align:center;font-size:1.8rem;background:linear-gradient(135deg,#f0c040,#e07020);-webkit-background-clip:text;-webkit-text-fill-color:transparent;margin-bottom:8px}
+.subtitle{text-align:center;color:#888;font-size:.9rem;margin-bottom:24px}
+.search-box{display:flex;gap:8px;margin-bottom:24px}
+.search-box input{flex:1;padding:12px 16px;background:#15151f;border:1px solid #2a2a3a;border-radius:8px;color:#e0e0e0;font-size:1rem;outline:none;font-family:monospace}
+.search-box input:focus{border-color:#f0c040}
+.search-box button{padding:12px 24px;background:linear-gradient(135deg,#f0c040,#e07020);border:none;border-radius:8px;color:#000;font-weight:700;cursor:pointer;font-size:1rem}
+.search-box button:hover{opacity:.9}
+.search-box button:disabled{opacity:.5;cursor:not-allowed}
+.card{background:#15151f;border:1px solid #2a2a3a;border-radius:12px;padding:24px;margin-bottom:16px}
+.card h2{font-size:1.1rem;color:#f0c040;margin-bottom:16px}
+.stat-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:16px}
+.stat{background:#1a1a28;border-radius:8px;padding:16px;text-align:center}
+.stat .label{font-size:.75rem;color:#888;text-transform:uppercase;letter-spacing:.5px;margin-bottom:4px}
+.stat .value{font-size:1.5rem;font-weight:700;color:#fff}
+.stat .value.positive{color:#4ade80}
+.stat .value.negative{color:#f87171}
+.tier-badge{display:inline-block;padding:4px 12px;border-radius:20px;font-weight:700;font-size:.85rem;margin-top:4px}
+.tier-bronze{background:#cd7f3240;color:#cd7f32;border:1px solid #cd7f3260}
+.tier-silver{background:#c0c0c040;color:#c0c0c0;border:1px solid #c0c0c060}
+.tier-gold{background:#ffd70040;color:#ffd700;border:1px solid #ffd70060}
+.tier-diamond{background:#b9f2ff40;color:#b9f2ff;border:1px solid #b9f2ff60}
+.tier-master{background:#ff69b440;color:#ff69b4;border:1px solid #ff69b460}
+table{width:100%;border-collapse:collapse;margin-top:8px}
+th,td{padding:10px 12px;text-align:left;border-bottom:1px solid #2a2a3a;font-size:.9rem}
+th{color:#888;font-weight:600;font-size:.75rem;text-transform:uppercase}
+td.mono{font-family:monospace;font-size:.8rem}
+.loading{text-align:center;padding:40px;color:#888}
+.error{text-align:center;padding:20px;color:#f87171;background:#f8717110;border-radius:8px}
+.empty{text-align:center;padding:40px;color:#666}
+.mmr-change{font-size:.8rem;margin-left:4px}
+.footer{text-align:center;color:#555;font-size:.75rem;margin-top:32px;padding:16px}
+.addr-short{cursor:pointer;text-decoration:underline dotted}
+.addr-short:hover{color:#f0c040}
+</style>
+</head>
+<body>
+<div class="container">
+  <h1>Blitz Player Stat Tracker</h1>
+  <p class="subtitle">Look up any player's MMR, rank, and match history from Realms Blitz S0</p>
+
+  <div class="search-box">
+    <input type="text" id="addressInput" placeholder="Enter Starknet player address (0x...)" />
+    <button id="searchBtn" onclick="lookupPlayer()">Search</button>
+  </div>
+
+  <div id="results"></div>
+
+  <div class="footer">
+    Data sourced from <a href="https://blitz.realms.world" style="color:#f0c040" target="_blank">Realms Blitz</a> via Torii indexer | Auto-refreshes every 60s
+  </div>
+</div>
+
+<script>
+const BASE = 'https://api.cartridge.gg/x/blitz-mainnet-global-1/torii';
+const MMR_SEL = '3e30bbcda2eaaa78dea9b5d1f5f1e7b23d28f4a84a5ebfeb77dc4c0ed8dbd2a';
+const SCALE = 1000000000000000000n;
+
+function getTier(mmr) {
+  if (mmr >= 1200) return { name: 'Master', cls: 'tier-master' };
+  if (mmr >= 1100) return { name: 'Diamond', cls: 'tier-diamond' };
+  if (mmr >= 1050) return { name: 'Gold', cls: 'tier-gold' };
+  if (mmr >= 1000) return { name: 'Silver', cls: 'tier-silver' };
+  return { name: 'Bronze', cls: 'tier-bronze' };
+}
+
+function shortAddr(a) {
+  if (!a) return '?';
+  const s = a.startsWith('0x') ? a : '0x' + a;
+  return s.slice(0, 6) + '...' + s.slice(-4);
+}
+
+function parseMmr(low, high) {
+  const l = BigInt(low || '0');
+  const h = BigInt(high || '0');
+  return Number((l + (h << 128n)) / SCALE);
+}
+
+async function sqlQuery(sql) {
+  const r = await fetch(`${BASE}/sql?query=${encodeURIComponent(sql)}`);
+  if (!r.ok) throw new Error(`Query failed: ${r.status}`);
+  return r.json();
+}
+
+function buildMmrCTE(filterClause = '') {
+  return `
+WITH mmr_events AS (
+  SELECT id, executed_at, data,
+    lower(substr(lower(keys), instr(lower(keys), '/') + 1, instr(substr(lower(keys), instr(lower(keys), '/') + 1), '/') - 1)) AS player_address
+  FROM events
+  WHERE instr(lower(keys), '/') > 0
+    AND ltrim(substr(lower(keys), 1, instr(lower(keys), '/') - 1), '0x') = '${MMR_SEL}'
+    ${filterClause}
+),
+latest_events AS (
+  SELECT player_address, id, executed_at, data,
+    ROW_NUMBER() OVER (PARTITION BY player_address ORDER BY executed_at DESC, id DESC) AS rn
+  FROM mmr_events
+),
+t1 AS (
+  SELECT player_address, id, executed_at,
+    substr(data, 1, instr(data, '/') - 1) AS old_mmr_low,
+    substr(data, instr(data, '/') + 1) AS r1
+  FROM latest_events WHERE rn = 1
+),
+t2 AS (
+  SELECT player_address, id, executed_at, old_mmr_low,
+    substr(r1, 1, instr(r1, '/') - 1) AS old_mmr_high,
+    substr(r1, instr(r1, '/') + 1) AS r2
+  FROM t1
+),
+t3 AS (
+  SELECT player_address, id, executed_at, old_mmr_low, old_mmr_high,
+    substr(r2, 1, instr(r2, '/') - 1) AS new_mmr_low,
+    substr(r2, instr(r2, '/') + 1) AS r3
+  FROM t2
+),
+t4 AS (
+  SELECT player_address, id, executed_at, old_mmr_low, old_mmr_high, new_mmr_low,
+    substr(r3, 1, instr(r3, '/') - 1) AS new_mmr_high,
+    substr(r3, instr(r3, '/') + 1) AS r4
+  FROM t3
+),
+parsed AS (
+  SELECT player_address, id, executed_at, old_mmr_low, old_mmr_high, new_mmr_low, new_mmr_high,
+    substr(r4, 1, instr(r4, '/') - 1) AS event_ts
+  FROM t4
+)`;
+}
+
+async function lookupPlayer() {
+  const input = document.getElementById('addressInput').value.trim().toLowerCase();
+  if (!input) return;
+
+  const btn = document.getElementById('searchBtn');
+  btn.disabled = true;
+  btn.textContent = '...';
+  const results = document.getElementById('results');
+  results.innerHTML = '<div class="loading">Loading player data...</div>';
+
+  try {
+    const addr = input.replace(/^0x/, '');
+
+    // Get player rank from global leaderboard
+    const rankSql = `${buildMmrCTE()}
+SELECT player_address, new_mmr_low, new_mmr_high, old_mmr_low, old_mmr_high, event_ts, executed_at,
+  ROW_NUMBER() OVER (ORDER BY new_mmr_high DESC, new_mmr_low DESC, event_ts DESC, id DESC) AS mmr_rank,
+  COUNT(*) OVER () AS total_players
+FROM parsed
+ORDER BY new_mmr_high DESC, new_mmr_low DESC`;
+
+    const allPlayers = await sqlQuery(rankSql);
+    const player = allPlayers.find(p => p.player_address.replace(/^0x/, '') === addr);
+
+    if (!player) {
+      results.innerHTML = '<div class="error">Player not found. Make sure the address has played Blitz S0.</div>';
+      return;
+    }
+
+    const currentMmr = parseMmr(player.new_mmr_low, player.new_mmr_high);
+    const prevMmr = parseMmr(player.old_mmr_low, player.old_mmr_high);
+    const delta = currentMmr - prevMmr;
+    const tier = getTier(currentMmr);
+    const rank = parseInt(player.mmr_rank);
+    const total = parseInt(player.total_players);
+
+    // Get full match history for this player
+    const historySql = `
+WITH mmr_events AS (
+  SELECT id, executed_at, data,
+    lower(substr(lower(keys), instr(lower(keys), '/') + 1, instr(substr(lower(keys), instr(lower(keys), '/') + 1), '/') - 1)) AS player_address
+  FROM events
+  WHERE instr(lower(keys), '/') > 0
+    AND ltrim(substr(lower(keys), 1, instr(lower(keys), '/') - 1), '0x') = '${MMR_SEL}'
+    AND lower(substr(lower(keys), instr(lower(keys), '/') + 1, instr(substr(lower(keys), instr(lower(keys), '/') + 1), '/') - 1)) LIKE '%${addr.slice(-12)}%'
+),
+t1 AS (
+  SELECT player_address, id, executed_at,
+    substr(data, 1, instr(data, '/') - 1) AS old_mmr_low,
+    substr(data, instr(data, '/') + 1) AS r1
+  FROM mmr_events
+),
+t2 AS (
+  SELECT player_address, id, executed_at, old_mmr_low,
+    substr(r1, 1, instr(r1, '/') - 1) AS old_mmr_high,
+    substr(r1, instr(r1, '/') + 1) AS r2
+  FROM t1
+),
+t3 AS (
+  SELECT player_address, id, executed_at, old_mmr_low, old_mmr_high,
+    substr(r2, 1, instr(r2, '/') - 1) AS new_mmr_low,
+    substr(r2, instr(r2, '/') + 1) AS r3
+  FROM t2
+),
+t4 AS (
+  SELECT player_address, id, executed_at, old_mmr_low, old_mmr_high, new_mmr_low,
+    substr(r3, 1, instr(r3, '/') - 1) AS new_mmr_high,
+    substr(r3, instr(r3, '/') + 1) AS r4
+  FROM t3
+)
+SELECT player_address, executed_at, old_mmr_low, old_mmr_high, new_mmr_low, new_mmr_high
+FROM t4
+ORDER BY executed_at DESC
+LIMIT 50`;
+
+    const history = await sqlQuery(historySql);
+
+    // Calculate stats
+    let wins = 0, losses = 0;
+    history.forEach(h => {
+      const newM = parseMmr(h.new_mmr_low, h.new_mmr_high);
+      const oldM = parseMmr(h.old_mmr_low, h.old_mmr_high);
+      if (newM > oldM) wins++;
+      else if (newM < oldM) losses++;
+    });
+    const winRate = history.length > 0 ? ((wins / history.length) * 100).toFixed(1) : '0';
+    const percentile = ((1 - rank / total) * 100).toFixed(0);
+
+    results.innerHTML = `
+      <div class="card">
+        <h2>Player Overview</h2>
+        <div style="margin-bottom:12px;font-family:monospace;color:#aaa;font-size:.85rem">
+          0x${addr}
+        </div>
+        <div class="stat-grid">
+          <div class="stat">
+            <div class="label">Current MMR</div>
+            <div class="value">${currentMmr}</div>
+            <span class="tier-badge ${tier.cls}">${tier.name}</span>
+          </div>
+          <div class="stat">
+            <div class="label">Global Rank</div>
+            <div class="value">#${rank} <span style="font-size:.8rem;color:#888">/ ${total}</span></div>
+            <div style="font-size:.75rem;color:#888;margin-top:4px">Top ${percentile}%</div>
+          </div>
+          <div class="stat">
+            <div class="label">Last Change</div>
+            <div class="value ${delta >= 0 ? 'positive' : 'negative'}">${delta >= 0 ? '+' : ''}${delta}</div>
+          </div>
+          <div class="stat">
+            <div class="label">Win Rate</div>
+            <div class="value">${winRate}%</div>
+            <div style="font-size:.75rem;color:#888;margin-top:4px">${wins}W - ${losses}L (${history.length} games)</div>
+          </div>
+        </div>
+      </div>
+
+      <div class="card">
+        <h2>MMR History (Recent ${history.length} Games)</h2>
+        ${history.length === 0 ? '<div class="empty">No match history found</div>' : `
+        <table>
+          <thead><tr><th>Date</th><th>Old MMR</th><th>New MMR</th><th>Change</th></tr></thead>
+          <tbody>
+            ${history.map(h => {
+              const oldM = parseMmr(h.old_mmr_low, h.old_mmr_high);
+              const newM = parseMmr(h.new_mmr_low, h.new_mmr_high);
+              const d = newM - oldM;
+              const cls = d > 0 ? 'positive' : d < 0 ? 'negative' : '';
+              const date = new Date(h.executed_at).toLocaleString();
+              return `<tr>
+                <td>${date}</td>
+                <td>${oldM}</td>
+                <td>${newM}</td>
+                <td class="${cls}" style="font-weight:700">${d > 0 ? '+' : ''}${d}</td>
+              </tr>`;
+            }).join('')}
+          </tbody>
+        </table>`}
+      </div>
+    `;
+
+  } catch (e) {
+    results.innerHTML = `<div class="error">Error: ${e.message}</div>`;
+  } finally {
+    btn.disabled = false;
+    btn.textContent = 'Search';
+  }
+}
+
+// Auto-refresh
+let refreshTimer;
+document.getElementById('addressInput').addEventListener('keydown', e => {
+  if (e.key === 'Enter') lookupPlayer();
+});
+
+// URL param support
+const urlAddr = new URLSearchParams(location.search).get('address');
+if (urlAddr) {
+  document.getElementById('addressInput').value = urlAddr;
+  lookupPlayer();
+}
+</script>
+</body>
+</html>

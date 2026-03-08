@@ -1,0 +1,213 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Blitz S0 Live Leaderboard</title>
+<style>
+*{box-sizing:border-box;margin:0;padding:0}
+body{font-family:'Segoe UI',system-ui,sans-serif;background:#0a0a0f;color:#e0e0e0;min-height:100vh}
+.container{max-width:800px;margin:0 auto;padding:24px}
+h1{text-align:center;font-size:1.8rem;background:linear-gradient(135deg,#f0c040,#e07020);-webkit-background-clip:text;-webkit-text-fill-color:transparent;margin-bottom:4px}
+.subtitle{text-align:center;color:#888;font-size:.85rem;margin-bottom:20px}
+.status-bar{display:flex;justify-content:space-between;align-items:center;padding:8px 16px;background:#15151f;border-radius:8px;margin-bottom:16px;font-size:.8rem;color:#888}
+.live-dot{width:8px;height:8px;background:#4ade80;border-radius:50%;display:inline-block;margin-right:6px;animation:pulse 2s infinite}
+@keyframes pulse{0%,100%{opacity:1}50%{opacity:.4}}
+.controls{display:flex;gap:8px;margin-bottom:16px;flex-wrap:wrap}
+.controls input{flex:1;min-width:200px;padding:8px 12px;background:#15151f;border:1px solid #2a2a3a;border-radius:6px;color:#e0e0e0;font-size:.9rem;outline:none;font-family:monospace}
+.controls input:focus{border-color:#f0c040}
+table{width:100%;border-collapse:collapse;background:#15151f;border-radius:12px;overflow:hidden}
+thead{background:#1a1a28}
+th{padding:12px;text-align:left;font-size:.7rem;text-transform:uppercase;letter-spacing:.5px;color:#888;font-weight:600}
+td{padding:10px 12px;border-bottom:1px solid #1a1a28;font-size:.9rem}
+tr:hover{background:#1a1a2880}
+tr.highlight{background:#f0c04010}
+.rank{font-weight:700;color:#f0c040;text-align:center;width:50px}
+.rank-1{color:#ffd700;font-size:1.1rem}
+.rank-2{color:#c0c0c0}
+.rank-3{color:#cd7f32}
+.addr{font-family:monospace;font-size:.8rem;color:#aaa}
+.mmr-val{font-weight:700;font-size:1rem}
+.delta{font-size:.8rem;font-weight:600}
+.delta.up{color:#4ade80}
+.delta.down{color:#f87171}
+.tier-badge{display:inline-block;padding:2px 8px;border-radius:12px;font-size:.7rem;font-weight:700}
+.tier-bronze{background:#cd7f3220;color:#cd7f32}
+.tier-silver{background:#c0c0c020;color:#c0c0c0}
+.tier-gold{background:#ffd70020;color:#ffd700}
+.tier-diamond{background:#b9f2ff20;color:#b9f2ff}
+.tier-master{background:#ff69b420;color:#ff69b4}
+.loading{text-align:center;padding:40px;color:#888}
+.error{text-align:center;padding:20px;color:#f87171;background:#f8717110;border-radius:8px}
+.footer{text-align:center;color:#555;font-size:.75rem;margin-top:24px;padding:16px}
+.embed-note{text-align:center;font-size:.7rem;color:#555;margin-top:8px}
+a{color:#f0c040}
+</style>
+</head>
+<body>
+<div class="container">
+  <h1>Blitz S0 Live Leaderboard</h1>
+  <p class="subtitle">Realms Blitz Series 0 standings &mdash; pulled live from Torii</p>
+
+  <div class="status-bar">
+    <span><span class="live-dot"></span> Live &mdash; <span id="playerCount">0</span> players ranked</span>
+    <span>Last updated: <span id="lastUpdate">-</span></span>
+  </div>
+
+  <div class="controls">
+    <input type="text" id="searchInput" placeholder="Filter by address..." oninput="filterTable()" />
+  </div>
+
+  <div id="tableContainer">
+    <div class="loading">Loading leaderboard...</div>
+  </div>
+
+  <div class="footer">
+    Data from <a href="https://blitz.realms.world" target="_blank">Realms Blitz</a> via Torii | Refreshes every 30s<br>
+    <span class="embed-note">Embeddable widget &mdash; add <code>&lt;iframe src="this-url"&gt;</code> to any page</span>
+  </div>
+</div>
+
+<script>
+const BASE = 'https://api.cartridge.gg/x/blitz-mainnet-global-1/torii';
+const MMR_SEL = '3e30bbcda2eaaa78dea9b5d1f5f1e7b23d28f4a84a5ebfeb77dc4c0ed8dbd2a';
+const SCALE = 1000000000000000000n;
+let allEntries = [];
+
+function getTier(mmr) {
+  if (mmr >= 1200) return { name: 'Master', cls: 'tier-master' };
+  if (mmr >= 1100) return { name: 'Diamond', cls: 'tier-diamond' };
+  if (mmr >= 1050) return { name: 'Gold', cls: 'tier-gold' };
+  if (mmr >= 1000) return { name: 'Silver', cls: 'tier-silver' };
+  return { name: 'Bronze', cls: 'tier-bronze' };
+}
+
+function parseMmr(low, high) {
+  const l = BigInt(low || '0');
+  const h = BigInt(high || '0');
+  return Number((l + (h << 128n)) / SCALE);
+}
+
+function shortAddr(a) {
+  const s = a.startsWith('0x') ? a : '0x' + a;
+  return s.slice(0, 8) + '...' + s.slice(-6);
+}
+
+function timeAgo(d) {
+  const s = Math.floor((Date.now() - new Date(d).getTime()) / 1000);
+  if (s < 60) return s + 's ago';
+  if (s < 3600) return Math.floor(s / 60) + 'm ago';
+  if (s < 86400) return Math.floor(s / 3600) + 'h ago';
+  return Math.floor(s / 86400) + 'd ago';
+}
+
+async function loadLeaderboard() {
+  try {
+    const sql = `
+WITH mmr_events AS (
+  SELECT id, executed_at, data,
+    lower(substr(lower(keys), instr(lower(keys), '/') + 1, instr(substr(lower(keys), instr(lower(keys), '/') + 1), '/') - 1)) AS player_address
+  FROM events
+  WHERE instr(lower(keys), '/') > 0
+    AND ltrim(substr(lower(keys), 1, instr(lower(keys), '/') - 1), '0x') = '${MMR_SEL}'
+),
+latest_events AS (
+  SELECT player_address, id, executed_at, data,
+    ROW_NUMBER() OVER (PARTITION BY player_address ORDER BY executed_at DESC, id DESC) AS rn
+  FROM mmr_events
+),
+t1 AS (
+  SELECT player_address, id, executed_at,
+    substr(data, 1, instr(data, '/') - 1) AS old_mmr_low,
+    substr(data, instr(data, '/') + 1) AS r1
+  FROM latest_events WHERE rn = 1
+),
+t2 AS (
+  SELECT player_address, id, executed_at, old_mmr_low,
+    substr(r1, 1, instr(r1, '/') - 1) AS old_mmr_high,
+    substr(r1, instr(r1, '/') + 1) AS r2
+  FROM t1
+),
+t3 AS (
+  SELECT player_address, id, executed_at, old_mmr_low, old_mmr_high,
+    substr(r2, 1, instr(r2, '/') - 1) AS new_mmr_low,
+    substr(r2, instr(r2, '/') + 1) AS r3
+  FROM t2
+),
+t4 AS (
+  SELECT player_address, id, executed_at, old_mmr_low, old_mmr_high, new_mmr_low,
+    substr(r3, 1, instr(r3, '/') - 1) AS new_mmr_high,
+    substr(r3, instr(r3, '/') + 1) AS r4
+  FROM t3
+),
+parsed AS (
+  SELECT player_address, id, executed_at, old_mmr_low, old_mmr_high, new_mmr_low, new_mmr_high,
+    substr(r4, 1, instr(r4, '/') - 1) AS event_ts
+  FROM t4
+)
+SELECT player_address, new_mmr_low, new_mmr_high, old_mmr_low, old_mmr_high, executed_at,
+  ROW_NUMBER() OVER (ORDER BY new_mmr_high DESC, new_mmr_low DESC, event_ts DESC, id DESC) AS mmr_rank,
+  COUNT(*) OVER () AS total_players
+FROM parsed
+ORDER BY new_mmr_high DESC, new_mmr_low DESC`;
+
+    const r = await fetch(`${BASE}/sql?query=${encodeURIComponent(sql)}`);
+    if (!r.ok) throw new Error(`HTTP ${r.status}`);
+    const data = await r.json();
+
+    allEntries = data.map(row => {
+      const mmr = parseMmr(row.new_mmr_low, row.new_mmr_high);
+      const oldMmr = parseMmr(row.old_mmr_low, row.old_mmr_high);
+      return {
+        rank: parseInt(row.mmr_rank),
+        address: row.player_address,
+        mmr,
+        delta: mmr - oldMmr,
+        tier: getTier(mmr),
+        lastActive: row.executed_at
+      };
+    });
+
+    document.getElementById('playerCount').textContent = allEntries.length;
+    document.getElementById('lastUpdate').textContent = new Date().toLocaleTimeString();
+    renderTable(allEntries);
+  } catch (e) {
+    document.getElementById('tableContainer').innerHTML = `<div class="error">Error: ${e.message}</div>`;
+  }
+}
+
+function renderTable(entries) {
+  const search = (document.getElementById('searchInput')?.value || '').toLowerCase();
+  const filtered = search ? entries.filter(e => e.address.includes(search)) : entries;
+
+  document.getElementById('tableContainer').innerHTML = `
+    <table>
+      <thead>
+        <tr><th style="text-align:center">Rank</th><th>Player</th><th>Tier</th><th>MMR</th><th>Last Change</th><th>Active</th></tr>
+      </thead>
+      <tbody>
+        ${filtered.map(e => `
+          <tr class="${search && e.address.includes(search) ? 'highlight' : ''}">
+            <td class="rank ${e.rank <= 3 ? 'rank-' + e.rank : ''}">${e.rank <= 3 ? ['', '\u{1F947}', '\u{1F948}', '\u{1F949}'][e.rank] : '#' + e.rank}</td>
+            <td class="addr" title="0x${e.address}">${shortAddr(e.address)}</td>
+            <td><span class="tier-badge ${e.tier.cls}">${e.tier.name}</span></td>
+            <td class="mmr-val">${e.mmr}</td>
+            <td class="delta ${e.delta > 0 ? 'up' : e.delta < 0 ? 'down' : ''}">${e.delta > 0 ? '+' : ''}${e.delta}</td>
+            <td style="color:#888;font-size:.8rem">${timeAgo(e.lastActive)}</td>
+          </tr>
+        `).join('')}
+      </tbody>
+    </table>
+  `;
+}
+
+function filterTable() {
+  renderTable(allEntries);
+}
+
+// Initial load and auto-refresh
+loadLeaderboard();
+setInterval(loadLeaderboard, 30000);
+</script>
+</body>
+</html>
