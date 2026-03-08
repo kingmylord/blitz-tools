@@ -88,8 +88,12 @@ function parseMmr(low, high) {
   return Number((l + (h << 128n)) / SCALE);
 }
 
+function normalizeAddr(a) {
+  return (a || '').replace(/^0x/i, '').toLowerCase();
+}
+
 function shortAddr(a) {
-  const s = a.startsWith('0x') ? a : '0x' + a;
+  const s = '0x' + normalizeAddr(a);
   return s.slice(0, 8) + '...' + s.slice(-6);
 }
 
@@ -178,7 +182,7 @@ ORDER BY new_mmr_high DESC, new_mmr_low DESC`;
 
 function renderTable(entries) {
   const search = (document.getElementById('searchInput')?.value || '').toLowerCase();
-  const filtered = search ? entries.filter(e => e.address.includes(search)) : entries;
+  const filtered = search ? entries.filter(e => normalizeAddr(e.address).includes(search.replace(/^0x/i,''))) : entries;
 
   document.getElementById('tableContainer').innerHTML = `
     <table>
@@ -187,9 +191,9 @@ function renderTable(entries) {
       </thead>
       <tbody>
         ${filtered.map(e => `
-          <tr class="${search && e.address.includes(search) ? 'highlight' : ''}">
+          <tr class="${search && normalizeAddr(e.address).includes(search.replace(/^0x/i,'')) ? 'highlight' : ''}">
             <td class="rank ${e.rank <= 3 ? 'rank-' + e.rank : ''}">${e.rank <= 3 ? ['', '\u{1F947}', '\u{1F948}', '\u{1F949}'][e.rank] : '#' + e.rank}</td>
-            <td class="addr" title="0x${e.address}">${shortAddr(e.address)}</td>
+            <td class="addr" title="0x${normalizeAddr(e.address)}">${shortAddr(e.address)}</td>
             <td><span class="tier-badge ${e.tier.cls}">${e.tier.name}</span></td>
             <td class="mmr-val">${e.mmr}</td>
             <td class="delta ${e.delta > 0 ? 'up' : e.delta < 0 ? 'down' : ''}">${e.delta > 0 ? '+' : ''}${e.delta}</td>

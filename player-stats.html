@@ -73,9 +73,13 @@ function getTier(mmr) {
   return { name: 'Bronze', cls: 'tier-bronze' };
 }
 
+function normalizeAddr(a) {
+  return (a || '').replace(/^0x/i, '').toLowerCase();
+}
+
 function shortAddr(a) {
   if (!a) return '?';
-  const s = a.startsWith('0x') ? a : '0x' + a;
+  const s = '0x' + normalizeAddr(a);
   return s.slice(0, 6) + '...' + s.slice(-4);
 }
 
@@ -148,7 +152,7 @@ async function lookupPlayer() {
   results.innerHTML = '<div class="loading">Loading player data...</div>';
 
   try {
-    const addr = input.replace(/^0x/, '');
+    const addr = normalizeAddr(input);
 
     // Get player rank from global leaderboard
     const rankSql = `${buildMmrCTE()}
@@ -159,7 +163,7 @@ FROM parsed
 ORDER BY new_mmr_high DESC, new_mmr_low DESC`;
 
     const allPlayers = await sqlQuery(rankSql);
-    const player = allPlayers.find(p => p.player_address.replace(/^0x/, '') === addr);
+    const player = allPlayers.find(p => normalizeAddr(p.player_address) === addr);
 
     if (!player) {
       results.innerHTML = '<div class="error">Player not found. Make sure the address has played Blitz S0.</div>';
@@ -228,7 +232,7 @@ LIMIT 50`;
     results.innerHTML = `
       <div class="card">
         <h2>Player Overview</h2>
-        <div style="margin-bottom:12px;font-family:monospace;color:#aaa;font-size:.85rem">
+        <div style="margin-bottom:12px;font-family:monospace;color:#aaa;font-size:.85rem;word-break:break-all">
           0x${addr}
         </div>
         <div class="stat-grid">
